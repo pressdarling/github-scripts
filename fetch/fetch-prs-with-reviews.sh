@@ -1,20 +1,43 @@
 #!/bin/bash
-# Fetch GitHub Pull Requests with Reviews and Comments
-# Retrieves complete PR data including reviews, review comments, and discussion
-# Usage: ./fetch-prs-with-reviews.sh <owner/repo> [options]
+#
+# GitHub Pull Request Fetcher with Reviews and Comments
+#
+# Description:
+#   This script retrieves detailed information about pull requests from a GitHub
+#   repository. It includes options to filter by state and can output the data
+#   in various formats: JSON, CSV, Markdown, or a quick summary.
+#
+# Usage:
+#   ./fetch-prs-with-reviews.sh <owner/repo> [options]
+#
+# Options:
+#   -o, --output FILE     Output file (default: prs_with_reviews_YYYYMMDD.<format>).
+#   -f, --format FORMAT   Output format: json, csv, markdown, summary (default: json).
+#   -s, --state STATE     PR state to filter by: open, closed, merged, all (default: all).
+#   -m, --merged          Convenience flag to only fetch merged PRs.
+#   -d, --draft           Include draft PRs in the results.
+#   -l, --limit NUMBER    Maximum number of PRs to fetch (default: 1000).
+#   -h, --help            Show this help message.
+#
+# Dependencies:
+#   - GitHub CLI (gh): For all API interactions.
+#   - jq: For processing JSON data.
+#
 
 set -euo pipefail
 
-# Default values
+# --- Configuration and Argument Parsing ---
+
+# Set default values for script options.
 OUTPUT_FORMAT="json"
 STATE="all"
 LIMIT=1000
 
-# Parse arguments
+# The first argument is the repository.
 REPO="${1:-}"
-shift || true
+shift || true # Shift to parse options.
 
-# Parse optional arguments
+# Parse all optional arguments provided to the script.
 while [[ $# -gt 0 ]]; do
     case $1 in
         --output|-o)
@@ -42,17 +65,20 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --help|-h)
+            # Display the help message and exit.
             cat << EOF
 Usage: $0 <owner/repo> [options]
 
+Fetches detailed pull request data, including reviews and comments.
+
 Options:
-  -o, --output FILE     Output file (default: prs_with_reviews_YYYYMMDD.json)
-  -f, --format FORMAT   Output format: json, csv, markdown, summary (default: json)
-  -s, --state STATE     PR state: open, closed, merged, all (default: all)
-  -m, --merged          Only fetch merged PRs
-  -d, --draft           Include draft PRs
-  -l, --limit NUMBER    Maximum number of PRs to fetch (default: 1000)
-  -h, --help           Show this help message
+  -o, --output FILE     Output file (default: prs_with_reviews_YYYYMMDD.json).
+  -f, --format FORMAT   Output format: json, csv, markdown, summary (default: json).
+  -s, --state STATE     PR state: open, closed, merged, all (default: all).
+  -m, --merged          Only fetch merged PRs.
+  -d, --draft           Include draft PRs.
+  -l, --limit NUMBER    Maximum number of PRs to fetch (default: 1000).
+  -h, --help            Show this help message.
 
 Examples:
   $0 facebook/react
@@ -69,37 +95,42 @@ EOF
     esac
 done
 
-# Validate repository
+# --- Pre-flight Checks ---
+
+# Validate that a repository was provided.
 if [ -z "$REPO" ]; then
-    echo "Error: Repository argument is required"
+    echo "Error: Repository argument is required."
     exit 1
 fi
 
+# Ensure the repository is in the 'owner/repo' format.
 if [[ ! "$REPO" =~ ^[^/]+/[^/]+$ ]]; then
-    echo "Error: Repository must be in format 'owner/repo'"
+    echo "Error: Repository must be in the format 'owner/repo'."
     exit 1
 fi
 
-# Check GitHub CLI
+# Check for the GitHub CLI dependency.
 if ! command -v gh &> /dev/null; then
-    echo "Error: GitHub CLI (gh) is not installed"
+    echo "Error: GitHub CLI (gh) is not installed."
     exit 1
 fi
 
-# Split repository
+# Split the repository string into owner and name for GraphQL queries.
 IFS='/' read -r OWNER REPO_NAME <<< "$REPO"
 
-# Set default output file
+# --- Main Execution ---
+
+# Set a default output filename based on the format if not specified.
 if [ -z "${OUTPUT_FILE:-}" ]; then
     case "$OUTPUT_FORMAT" in
         json) OUTPUT_FILE="prs_with_reviews_$(date +%Y%m%d).json" ;;
         csv) OUTPUT_FILE="prs_$(date +%Y%m%d).csv" ;;
         markdown) OUTPUT_FILE="prs_$(date +%Y%m%d).md" ;;
-        summary) OUTPUT_FILE="" ;;  # No file for summary
+        summary) OUTPUT_FILE="" ;;  # No file needed for summary format.
     esac
 fi
 
-# Build state filter
+# Build the state filter for the GraphQL query.
 STATE_FILTER=""
 if [ "$STATE" = "open" ]; then
     STATE_FILTER="states: [OPEN]"
@@ -112,97 +143,52 @@ fi
 echo "Fetching PRs from $REPO..."
 echo "State: $STATE | Format: $OUTPUT_FORMAT"
 
-# Main GraphQL query for full PR data
+# This is the main GraphQL query to fetch comprehensive PR data.
+# It retrieves metadata, comments, reviews, and review comments.
 FULL_QUERY="
 query(\$endCursor: String) {
   repository(owner: \"$OWNER\", name: \"$REPO_NAME\") {
-    pullRequests(first: 50, after: \$endCursor, $STATE_FILTER) {
-      pageInfo {
-        hasNextPage
-        endCursor
-      }
+    pullRequests(first: 50, after: \$endCursor, $STATE_FILTER, first: $LIMIT) {
+      pageInfo { hasNextPage, endCursor }
       totalCount
       nodes {
-        number
-        title
-        state
-        body
-        isDraft
-        createdAt
-        updatedAt
-        closedAt
-        mergedAt
-        author {
-          login
-        }
-        mergedBy {
-          login
-        }
-        baseRefName
-        headRefName
-        additions
-        deletions
-        changedFiles
-        labels(first: 10) {
-          nodes {
-            name
-            color
-          }
-        }
-        assignees(first: 10) {
-          nodes {
-            login
-          }
-        }
+        number, title, state, body, isDraft, createdAt, updatedAt, closedAt, mergedAt,
+        author { login },
+        mergedBy { login },
+        baseRefName, headRefName,
+        additions, deletions, changedFiles,
+        labels(first: 10) { nodes { name, color } },
+        assignees(first: 10) { nodes { login } },
         comments(first: 50) {
           totalCount
-          nodes {
-            body
-            createdAt
-            author {
-              login
-            }
-          }
-        }
+          nodes { body, createdAt, author { login } }
+        },
         reviews(first: 30) {
           totalCount
           nodes {
-            body
-            state
-            createdAt
-            author {
-              login
-            }
+            body, state, createdAt,
+            author { login },
             comments(first: 30) {
-              nodes {
-                body
-                path
-                line
-                createdAt
-                author {
-                  login
-                }
-              }
+              nodes { body, path, line, createdAt, author { login } }
             }
           }
-        }
-        commits(first: 1) {
-          totalCount
-        }
+        },
+        commits(first: 1) { totalCount }
       }
     }
   }
 }"
 
-# Fetch based on format
+# Use a case statement to handle the requested output format.
 case "$OUTPUT_FORMAT" in
     json)
+        # Fetch the data and pipe it to jq to format and save as a single JSON array.
         gh api graphql --paginate -f query="$FULL_QUERY" | \
             jq --slurp '.[].data.repository.pullRequests.nodes | add' > "$OUTPUT_FILE"
 
         echo "✓ Saved $(jq 'length' "$OUTPUT_FILE") PRs to $OUTPUT_FILE"
 
-        # Show summary
+        # Show a summary of the fetched data.
         echo ""
         echo "Summary:"
         jq -r 'group_by(.state) | map({state: .[0].state, count: length}) | .[] | "  \(.state): \(.count) PRs"' "$OUTPUT_FILE"
@@ -211,37 +197,33 @@ case "$OUTPUT_FORMAT" in
         ;;
 
     csv)
-        # Simplified query for CSV
+        # For CSV, fetch a simplified version of the data to keep the structure flat.
         TEMP_JSON=$(mktemp)
         gh api graphql --paginate -f query="
         query(\$endCursor: String) {
           repository(owner: \"$OWNER\", name: \"$REPO_NAME\") {
-            pullRequests(first: 100, after: \$endCursor, $STATE_FILTER) {
+            pullRequests(first: 100, after: \$endCursor, $STATE_FILTER, first: $LIMIT) {
               pageInfo { hasNextPage, endCursor }
               nodes {
-                number
-                title
-                state
-                author { login }
-                createdAt
-                mergedAt
-                additions
-                deletions
-                changedFiles
-                reviews { totalCount }
-                comments { totalCount }
+                number, title, state,
+                author { login },
+                createdAt, mergedAt,
+                additions, deletions, changedFiles,
+                reviews { totalCount },
+                comments { totalCount },
                 commits { totalCount }
               }
             }
           }
         }" | jq --slurp '.[].data.repository.pullRequests.nodes | add' > "$TEMP_JSON"
 
-        # Convert to CSV
+        # Generate the CSV file with a header row.
         {
             echo "number,title,state,author,created,merged,additions,deletions,files,commits,reviews,comments"
+            # Use jq to format each JSON object into a CSV row.
             jq -r '.[] | [
                 .number,
-                .title | gsub(","; ";"),
+                .title | gsub(","; ";"), # Sanitize title.
                 .state,
                 .author.login,
                 .createdAt,
@@ -260,11 +242,12 @@ case "$OUTPUT_FORMAT" in
         ;;
 
     markdown)
+        # Fetch the full data and format it into a Markdown report.
         TEMP_JSON=$(mktemp)
         gh api graphql --paginate -f query="$FULL_QUERY" | \
             jq --slurp '.[].data.repository.pullRequests.nodes | add' > "$TEMP_JSON"
 
-        # Generate Markdown report
+        # Generate the Markdown file structure.
         {
             echo "# Pull Requests for $REPO"
             echo ""
@@ -277,6 +260,7 @@ case "$OUTPUT_FORMAT" in
             echo "## Pull Requests"
             echo ""
 
+            # Use jq to transform each PR into a readable Markdown section.
             jq -r '.[] | "### PR #\(.number): \(.title)\n\n**State:** \(.state)\n**Author:** @\(.author.login)\n**Created:** \(.createdAt)\n**Changes:** +\(.additions) -\(.deletions) in \(.changedFiles) files\n\n#### Description\n\n\(.body // "No description")\n\n#### Reviews (\(.reviews.totalCount))\n\n\(.reviews.nodes | map("- **\(.state)** by @\(.author.login) - \(.createdAt[:10])\n  \(.body // "No comment")") | join("\n"))\n\n---\n"' "$TEMP_JSON"
         } > "$OUTPUT_FILE"
 
@@ -285,7 +269,7 @@ case "$OUTPUT_FORMAT" in
         ;;
 
     summary)
-        # Quick summary without saving to file
+        # Provide a quick, high-level summary without creating a file.
         gh api graphql -f query="
         {
           repository(owner: \"$OWNER\", name: \"$REPO_NAME\") {
@@ -301,12 +285,12 @@ Open PRs: \(.openPRs.totalCount)
 Merged PRs: \(.mergedPRs.totalCount)
 "'
 
-        # Recent PR activity
+        # List the 5 most recent PRs.
         echo "Recent PRs:"
         gh pr list --repo "$REPO" --limit 5 --json number,title,state,author | \
             jq -r '.[] | "  #\(.number): \(.title) [\(.state)] by @\(.author.login)"'
 
-        # PR review stats
+        # List PRs that are awaiting a review.
         echo ""
         echo "PRs awaiting review:"
         gh pr list --repo "$REPO" --limit 5 --search "review:required" --json number,title | \
